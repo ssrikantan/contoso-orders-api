@@ -11,11 +11,23 @@ from datetime import datetime
 from enum import Enum
 import uuid
 
+import structlog
+from app.logging_config import configure_logging
+from app.middleware import RequestContextMiddleware, get_trace_id, get_request_id
+
+# Configure structured logging early
+configure_logging()
+
+logger = structlog.get_logger()
+
 app = FastAPI(
     title="Contoso Orders API",
     description="Order management service for Contoso e-commerce",
     version="1.0.0",
 )
+
+# Add middleware for trace propagation
+app.add_middleware(RequestContextMiddleware)
 
 # =============================================================================
 # MODELS
@@ -98,8 +110,23 @@ def calculate_order_totals(items: List[OrderItem]) -> tuple[float, float, float,
 
 def process_order_async(order_id: str):
     """Background task to process order."""
-    print(f"Processing order {order_id} in background")
+    logger.info("Processing order in background", order_id=order_id)
     # In real scenario: reserve inventory, notify warehouse, etc.
+
+# =============================================================================
+# HEALTH ENDPOINTS
+# =============================================================================
+
+@app.get("/healthz")
+def liveness_probe():
+    """Liveness probe for Kubernetes."""
+    return {"status": "healthy"}
+
+
+@app.get("/readyz")
+def readiness_probe():
+    """Readiness probe for Kubernetes."""
+    return {"status": "ready"}
 
 # =============================================================================
 # ENDPOINTS
@@ -122,7 +149,7 @@ def list_orders(
     limit: int = 50,
 ):
     """List orders with optional filtering."""
-    print(f"Listing orders, customer_id={customer_id}, status={status}")
+    logger.info("Listing orders", customer_id=customer_id, status=status)
     
     orders = list(orders_db.values())
     
@@ -152,7 +179,7 @@ def create_order(
     background_tasks: BackgroundTasks,
 ):
     """Create a new order."""
-    print(f"Creating order for customer {order_data.customer_id}")
+    logger.info("Creating order", customer_id=order_data.customer_id)
     
     if not order_data.items:
         raise HTTPException(status_code=400, detail="Order must have at least one item")
@@ -176,7 +203,7 @@ def create_order(
     
     # Queue background processing
     background_tasks.add_task(process_order_async, order.id)
-    print(f"Created order {order.id}, total=${order.total}")
+    logger.info("Created order", order_id=order.id, total=order.total)
     return order
 
 
@@ -211,13 +238,13 @@ def update_order_status(order_id: str, status_update: OrderStatusUpdate):
     order.updated_at = datetime.utcnow()
     
     if status_update.notes:
-        order.notes = (order.notes or "") + f"\n[{datetime.utcnow().isoformat()}] {status_update.notes}"
+        order.notes = (order.notes or "") + f"/n[{datetime.utcnow().isoformat()}] {status_update.notes}"
     
     if status_update.status == OrderStatus.SHIPPED:
         order.shipped_at = datetime.utcnow()
     elif status_update.status == OrderStatus.DELIVERED:
         order.delivered_at = datetime.utcnow()
-    print(f"Order {order_id} status changed: {old_status} -> {status_update.status}")
+    logger.info("Order status changed", order_id=order_id, old_status=old_status, new_status=status_update.status)
     return order
 
 
@@ -237,7 +264,7 @@ def cancel_order(order_id: str):
     
     order.status = OrderStatus.CANCELLED
     order.updated_at = datetime.utcnow()
-    print(f"Cancelled order {order_id}")
+    logger.info("Cancelled order", order_id=order_id)
     return order
 
 
